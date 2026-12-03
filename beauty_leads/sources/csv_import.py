@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 from pathlib import Path
 from typing import Iterator
 
@@ -58,7 +59,12 @@ def collect(cfg: Config, http=None, file: str | None = None, **_) -> Iterator[Re
         raise ValueError("csv source needs --file path/to/list.csv")
     path = Path(file)
     source = f"csv:{path.stem}"
-    with open(path, newline="", encoding="utf-8-sig") as fh:
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")  # saved from Excel on Windows
+    with io.StringIO(text, newline="") as fh:
         reader = csv.DictReader(fh)
         mapping = _detect(reader.fieldnames or [])
         if "name" not in mapping:

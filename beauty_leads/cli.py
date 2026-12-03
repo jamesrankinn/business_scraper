@@ -25,7 +25,7 @@ from pathlib import Path
 from .config import load_config
 from .db import Database
 from .http import HttpClient
-from .merge import merge_records
+from .merge import merge_records, stable_keys
 from .scoring import Scorer, market_summary
 
 log = logging.getLogger("beauty_leads")
@@ -50,14 +50,20 @@ def cmd_collect(args) -> int:
         return 2
     http = HttpClient(cfg)
     opts = {"file": args.file, "cities": args.city or None, "terms": args.term or None, "max_requests": args.max_requests}
+    module = SOURCES[args.source]
     try:
-        batch, total = [], 0
-        for rec in SOURCES[args.source].collect(cfg, http, **opts):
-            batch.append(rec)
-            if len(batch) >= 200:
-                total += db.upsert_records(batch)
-                batch = []
-        total += db.upsert_records(batch)
+        if getattr(module, "FULL_SNAPSHOT", False):
+            # Complete snapshot: replace last run's records so closed shops drop out.
+            records = list(module.collect(cfg, http, **opts))
+            total = db.replace_source(args.source, records) if records else 0
+        else:
+            batch, total = [], 0
+            for rec in module.collect(cfg, http, **opts):
+                batch.append(rec)
+                if len(batch) >= 200:
+                    total += db.upsert_records(batch)
+                    batch = []
+            total += db.upsert_records(batch)
     except (RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -70,9 +76,12 @@ def cmd_collect(args) -> int:
 def cmd_merge(args) -> int:
     cfg, db = _ctx(args)
     businesses = merge_records(cfg, db.iter_records())
+    stable_keys(businesses, set(db.first_seen()) | set(db.crm_leads()))
     db.replace_businesses(businesses)
+    new = db.mark_seen(b.key for b in businesses)
     chains = len({b.chain_key for b in businesses if b.chain_key})
-    print(f"merged {sum(db.record_counts().values())} records into {len(businesses)} businesses ({chains} multi-location accounts)")
+    print(f"merged {sum(db.record_counts().values())} records into {len(businesses)} businesses "
+          f"({chains} multi-location accounts, {new} seen for the first time)")
     return 0
 
 
@@ -107,7 +116,8 @@ def cmd_enrich(args) -> int:
 
 
 def _assess(cfg, db):
-    scorer = Scorer(cfg, db.website_checks(), db.registry_matches(), crm=db.crm_leads())
+    scorer = Scorer(cfg, db.website_checks(), db.registry_matches(), crm=db.crm_leads(),
+                    first_seen=db.first_seen())
     return scorer.assess_all(db.iter_businesses())
 
 

@@ -79,13 +79,25 @@ def parse_element(el: dict, province: str = "BC") -> Record | None:
     )
 
 
+# One query returns every mapped place in the province, replacing the previous run.
+FULL_SNAPSHOT = True
+
+
 def collect(cfg: Config, http: HttpClient, **_) -> Iterator[Record]:
-    url = cfg.get("sources.osm.overpass_url", "https://overpass-api.de/api/interpreter")
+    urls = cfg.get("sources.osm.overpass_urls") or [cfg.get("sources.osm.overpass_url",
+                                                            "https://overpass-api.de/api/interpreter")]
     iso = cfg.get("sources.osm.area_iso", "CA-BC")
     province = cfg.get("region.province", "BC")
-    res = http.get(url, params={"data": QUERY.format(iso=iso)})
-    if not res.ok:
-        raise RuntimeError(f"Overpass query failed: {res.status} {res.error or res.text[:300]}")
+    res = None
+    for url in urls:
+        res = http.get(url, params={"data": QUERY.format(iso=iso)},
+                       timeout=float(cfg.get("sources.osm.timeout_seconds", 320)))
+        if res.ok:
+            break
+        log.warning("Overpass server %s failed (%s); trying the next one", url, res.error or res.status)
+    if res is None or not res.ok:
+        raise RuntimeError(f"Every Overpass server failed: {res.status if res else ''} "
+                           f"{(res.error or res.text[:300]) if res else ''}")
     elements = res.json().get("elements", [])
     count = 0
     for el in elements:

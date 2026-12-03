@@ -54,6 +54,7 @@ def classify_record(cfg: Config, record: Record) -> str | None:
     1. A category the source already assigned.
     2. A specific category in the name ("Luxe Lash Studio" -> lash_brow).
     3. A specific source type (Google barber_shop, OSM hairdresser=barber).
+    3b. A category hint from the source (a licence subtype like "Tanning Salon").
     4. A hair-salon guess from the name ("Hair by Jen").
     5. A generic source type (beauty_salon, shop=beauty).
     6. Keywords inside the raw type strings (licence categories etc.).
@@ -74,6 +75,9 @@ def classify_record(cfg: Config, record: Record) -> str | None:
                 (generic if token in GENERIC_TYPES else specific).append(key)
     if specific:
         return specific[0]
+    hint = (record.extra or {}).get("category_hint")
+    if hint in cfg.categories and not (from_name == "hair_salon" and hint == "esthetics_spa"):
+        return hint
     if from_name:
         return from_name
     if generic:

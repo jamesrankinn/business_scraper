@@ -151,6 +151,7 @@ def outreach_rows(cfg: Config, assessments: list[Assessment]) -> list[dict]:
             "google_maps_url": b.google_maps_url,
             "business_key": b.key,
             "close_status": a.crm_status,
+            "is_new": a.is_new,
         })
     rows.sort(key=lambda r: -r["expected_mrr_cad"])
     return rows

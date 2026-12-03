@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+import time
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 
 from .config import Config
 from .enrich.audit import audit_without_site
@@ -76,6 +77,8 @@ class Assessment:
     expected_project_value: float = 0.0   # web close % x (project + 12 x services monthly)
     first_year_value: float = 0.0         # 12 x expected_mrr + expected_project_value
     rank_value: float = 0.0               # what leads are sorted and tiered by
+    first_seen: str | None = None         # date this business first appeared in a run
+    is_new: bool = False                  # appeared after the first run, within scoring.new_lead_days
     crm_status: str | None = None         # lead status in Close, after `close pull`
     crm_url: str | None = None
 
@@ -159,6 +162,8 @@ class Assessment:
             "sources": ", ".join(b.sources),
             "chain_key": b.chain_key,
             "business_key": b.key,
+            "first_seen": self.first_seen,
+            "is_new": self.is_new,
             "close_status": self.crm_status,
             "close_url": self.crm_url,
             **{f"f_{k}": round(v, 2) for k, v in self.factors.items()},
@@ -208,13 +213,18 @@ def resolve_known_software(cfg: Config, text: str | None) -> str | None:
 class Scorer:
     def __init__(self, cfg: Config, website_checks: dict[str, dict] | None = None,
                  registry_matches: dict[str, dict] | None = None, today: date | None = None,
-                 crm: dict[str, dict] | None = None):
+                 crm: dict[str, dict] | None = None, first_seen: dict[str, float] | None = None):
         self.cfg = cfg
         self.checks = website_checks or {}
         self.registry = registry_matches or {}
         self.today = today or date.today()
         self.crm = crm or {}
+        self.first_seen = first_seen or {}
+        # A business counts as "new" if it appeared after the first run.
+        self._first_run = min(self.first_seen.values()) if self.first_seen else None
         s = cfg.get("scoring", {})
+        self.new_days = int(s.get("new_lead_days", 30))
+        self.new_business_boost = float(s.get("new_business_web_boost", 0.15))
         self.weights: dict[str, float] = s.get("weights", {})
         self.fit_exp = float(s.get("fit_exponent", 1.5))
         self.dm = {"independent": 1.0, "small_chain": 0.85, "large_chain": 0.5, "franchise": 0.15,
@@ -244,7 +254,11 @@ class Scorer:
         if known:
             return known, "reported", [f"reported: {b.extra.get('known_software')}"], check
         if not b.website:
-            return "no_website", None, [], {}
+            # Only a Google listing with no website is evidence they have none.
+            # Licence / OSM / CSV records just don't carry websites.
+            if any(s == "google" for s in b.sources):
+                return "no_website", None, [], {}
+            return "unknown", None, [], {}
         if not check:
             # Not crawled yet, but the URL alone can be conclusive:
             # vagaro.com/yourshop, or an Instagram page as the "website".
@@ -297,10 +311,13 @@ class Scorer:
             extra["known_software"] = data["reported_software"]
         if data.get("reported_spend") not in (None, ""):
             extra["known_monthly_spend_cad"] = float(data["reported_spend"])
+        if data.get("reported_total_spend") not in (None, ""):
+            extra["known_total_spend_cad"] = float(data["reported_total_spend"])
         staff = b.num_employees
         if data.get("reported_staff") not in (None, ""):
             staff = int(float(data["reported_staff"]))
-        reported = any(data.get(k) not in (None, "") for k in ("reported_software", "reported_spend", "reported_staff"))
+        reported = any(data.get(k) not in (None, "") for k in ("reported_software", "reported_spend",
+                                                                "reported_total_spend", "reported_staff"))
         sources = b.sources + ["close"] if reported else b.sources
         return replace(b, extra=extra, num_employees=staff, sources=sources), data
 
@@ -318,10 +335,16 @@ class Scorer:
         revenue = staff * float(cat.get("revenue_per_staff_cad", 70000)) * mult
         budget = revenue * self.budget_pct / 12.0
         reasons.append(f"~{staff} staff ({staff_src})")
+        if not b.website and not b.phone and not b.emails and "google" not in b.sources:
+            reasons.append("no website or phone in our sources yet: look it up on Google before contacting")
 
         # What they pay now.
         known_spend = b.extra.get("known_monthly_spend_cad")
-        if known_spend:
+        known_total = b.extra.get("known_total_spend_cad")
+        if known_total not in (None, ""):
+            # Corrected in Close: everything they pay for tools we'd replace.
+            current, spend_src = float(known_total), "reported (all tools)"
+        elif known_spend not in (None, ""):
             current, spend_src = float(known_spend), "reported"
         elif sw_spec:
             current, spend_src = software_monthly_price(sw_spec, staff) * self.fx, f"{sw_spec.get('confidence', 'low')}-confidence estimate"
@@ -425,6 +448,8 @@ class Scorer:
         tool_specs = cfg.catalog.get("tools") or {}
         tools = [t for t in (check.get("tools") or []) if t in tool_specs]
         tools_spend = sum(float(tool_specs[t].get("monthly", 0)) for t in tools) * self.fx
+        if known_total not in (None, ""):
+            tools_spend = 0.0  # already inside the reported total
         if tools:
             labels = ", ".join(tool_specs[t].get("label", t) for t in tools)
             reasons.append(f"also uses {labels}" + (f" (~${tools_spend:,.0f}/mo)" if tools_spend else ""))
@@ -473,6 +498,10 @@ class Scorer:
         services_monthly = sum(float(services[k].get("monthly", 0)) for k in opp_keys)
         web_budget = revenue * self.web_budget_pct
         openness = float(self.web_openness.get(web_status or "unknown", self.web_openness["unknown"]))
+        if years is not None and years < 1:
+            # Just opened: the moment they need a website, booking and branding.
+            openness = min(0.95, openness + self.new_business_boost)
+            reasons.append("new business: prime time for a website and booking setup")
         p_web = self.p_min + (self.p_max - self.p_min) * openness * f["decision_maker"] * fit ** self.fit_exp
         if project_value > 0:
             p_web *= _clamp(web_budget / project_value, 0.4, 1.0)
@@ -506,7 +535,16 @@ class Scorer:
             opportunities=[services[k].get("label", k) for k in opp_keys], project_value=project_value,
             services_monthly=services_monthly, web_budget=web_budget, web_close_probability=p_web,
             expected_project_value=expected_project, first_year_value=first_year, rank_value=rank_value,
+            **self._seen(b.key),
         )
+
+    def _seen(self, key: str) -> dict:
+        ts = self.first_seen.get(key)
+        if ts is None:
+            return {}
+        is_new = (self._first_run is not None and ts - self._first_run > 3600
+                  and time.time() - ts <= self.new_days * 86400)
+        return {"first_seen": datetime.fromtimestamp(ts).date().isoformat(), "is_new": is_new}
 
     def opportunities(self, b: Business, software: str, current: float | None, switch: float,
                       tools: list[str], audit: dict | None) -> list[str]:

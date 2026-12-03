@@ -117,8 +117,14 @@ sources:
     max_requests_per_run: 300
 
   osm:
-    overpass_url: https://overpass-api.de/api/interpreter
+    # Tried in order until one answers (the main server sometimes refuses
+    # connections; these are public mirrors).
+    overpass_urls:
+      - https://overpass-api.de/api/interpreter
+      - https://overpass.private.coffee/api/interpreter
+      - https://overpass.kumi.systems/api/interpreter
     area_iso: CA-BC
+    timeout_seconds: 320          # a province-wide query takes minutes
 
   vancouver_licences:
     base_url: https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets
@@ -129,6 +135,17 @@ sources:
     type_keywords: [barber, beauty, hair, nail, esthetic, aesthetic, tanning, cosmetic, spa, salon,
                     massage, tattoo, personal service]
     only_status: Issued
+    # Licences expire every Dec 31. Skip businesses whose latest licence
+    # expired more than this many days ago (they didn't renew).
+    expired_grace_days: 60
+    # The City's licence (sub)types -> our category, used when the business
+    # name doesn't say ("Studio 7" with subtype "Tanning Salon" -> tanning).
+    subtype_categories:
+      "Barber Shop or Beauty Salon": hair_salon
+      "Tanning Salon": tanning
+      "Tattoo Parlour": tattoo
+      "Beauty and Wellness Centre": esthetics_spa
+      "Beauty Services": esthetics_spa
 
   orgbook:
     base_url: https://orgbook.gov.bc.ca/api/v4
@@ -439,6 +456,11 @@ scoring:
   # email and Instagram DMs, your main outreach channels.
   reachability: {email: 0.4, instagram: 0.35, phone: 0.15, website: 0.1}
   exclude_franchises: false
+  # Leads that first appeared after your first run, within this many days,
+  # are flagged "New" (new openings, new Google listings).
+  new_lead_days: 30
+  # Extra website-openness for businesses registered less than a year ago.
+  new_business_web_boost: 0.15
   # Website audit score (0-100) -> "Website Status".
   website_status: {good: 75, decent: 50}
   # How open a shop is to website work, by website status. Plays the role

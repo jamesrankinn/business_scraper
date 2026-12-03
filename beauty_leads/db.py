@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS website_checks (
     data        TEXT NOT NULL,
     checked_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS seen (
+    key         TEXT PRIMARY KEY,
+    first_seen  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS crm_leads (
     business_key TEXT PRIMARY KEY,
     crm          TEXT NOT NULL,
@@ -58,7 +62,7 @@ class Database:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.path))
+        self.conn = sqlite3.connect(str(self.path), timeout=30)  # wait if another step is writing
         self.conn.executescript(SCHEMA)
 
     def close(self) -> None:
@@ -81,6 +85,12 @@ class Database:
                 rows,
             )
         return len(rows)
+
+    def replace_source(self, source: str, records: list[Record]) -> int:
+        """Swap in a complete new snapshot of one source (drops shops that disappeared)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM source_records WHERE source = ?", (source,))
+        return self.upsert_records(records)
 
     def iter_records(self, source: str | None = None) -> Iterator[Record]:
         sql = "SELECT data FROM source_records"
@@ -129,6 +139,19 @@ class Database:
                 "ON CONFLICT(name_key) DO UPDATE SET data=excluded.data, checked_at=excluded.checked_at",
                 (name_key, json.dumps(data), time.time()),
             )
+
+    # --- first seen ------------------------------------------------------------
+    def mark_seen(self, keys: Iterable[str]) -> int:
+        """Record when each business first appeared. Returns how many are new."""
+        now = time.time()
+        before = self.conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO seen (key, first_seen) VALUES (?, ?)",
+                                  [(k, now) for k in keys])
+        return self.conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0] - before
+
+    def first_seen(self) -> dict[str, float]:
+        return dict(self.conn.execute("SELECT key, first_seen FROM seen"))
 
     # --- CRM links -------------------------------------------------------------
     def save_crm_lead(self, business_key: str, crm: str, lead_id: str, data: dict) -> None:

@@ -100,8 +100,8 @@ Everything is cached in `data/`, so re-running a step doesn't re-download pages 
 | Source | Cost | Gives you | Notes |
 |---|---|---|---|
 | **Google Places API** | Paid, with a monthly free allowance | Name, address, phone, website, rating, review count, price level, open/closed | The most complete source. Requesting phone/website bills at Google's "Enterprise" Text Search rate; check [current pricing](https://developers.google.com/maps/billing-and-pricing/pricing). A full BC sweep (60 cities × 10 terms) is up to ~1,800 requests. `max_requests_per_run` (default 300) stops runaway bills. |
-| **OpenStreetMap** (Overpass) | Free | Name, address, phone, website, brand tag | Patchier coverage, but free. The brand tag helps flag franchises. |
-| **Vancouver business licences** | Free | **Number of employees**, legal name, licence status | The best staff-size signal available. Vancouver only. |
+| **OpenStreetMap** (Overpass) | Free | Name, address, phone, website, brand tag | Patchier coverage, but free. The brand tag helps flag franchises. The main Overpass server sometimes refuses connections, so public mirrors are tried in turn (`sources.osm.overpass_urls`). |
+| **Vancouver business licences** | Free | **Number of employees**, legal name, licence type | The best staff-size signal available. Vancouver only. Licences carry no phone or website, so licence-only shops need a Google match before you can contact them. Each shop's latest licence is kept, and shops that didn't renew are dropped. |
 | **BC Registries** (OrgBook BC) | Free | Every registered name, registration date, sole prop / partnership / corporation, CRA business number | No addresses. Gives "years in business" for scoring. Names with no listing elsewhere go on a separate *registry-only* sheet. |
 | **Your CSVs** | — | Anything: other cities' licence data, bought lists, call notes | Columns are auto-detected. `software`, `monthly spend` and `chairs` columns override the estimates. |
 
@@ -308,6 +308,15 @@ leads and outreach files.
   with columns named after your fields.
 * With the Close connector enabled in Claude, ask Claude to push the leads from a run for you.
 
+## Run it every week
+
+Each business gets a first-seen date. On later runs, shops that weren't there before (new openings,
+new Google listings) are flagged **New**. Filter the report with "Show: New since last run", or use
+the `is_new` column. Businesses registered with BC Registries less than a year ago get a boost for
+website work (`scoring.new_business_web_boost`), because a new shop is the moment to sell a website
+and booking setup. Collections from complete sources (Vancouver licences, OpenStreetMap) replace the
+previous run's data, so shops that closed drop out.
+
 ## Being a good citizen
 
 * Website checks identify themselves (set a real contact in `http.user_agent`), obey `robots.txt`,
@@ -333,9 +342,9 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The OrgBook source has been run against the live API. Google, Overpass and Vancouver open data
-couldn't be reached from the environment this was built in. Their parsers are tested against the
-documented response formats, but run each one once on a small scope before a full sweep, for example:
+OrgBook, Vancouver licences and Overpass (via a mirror) have been run against their live APIs.
+Google Places hasn't run yet (it needs your key). Its parser is tested against Google's documented
+response format, but run it once on a small scope before a full sweep, for example:
 
 ```bash
 beauty-leads collect google --city Squamish --term "barber shop"

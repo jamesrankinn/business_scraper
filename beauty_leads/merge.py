@@ -15,6 +15,7 @@ from collections import defaultdict
 from typing import Iterable
 
 from .categories import classify_record
+from .enrich.software import software_for_url
 from .config import Config
 from .models import Business, Record
 from .normalize import (
@@ -132,8 +133,10 @@ def build_business(cfg: Config, recs: list[Record]) -> Business | None:
     recs = sorted(recs, key=_priority)
     primary = recs[0]
     types = list(dict.fromkeys(t for r in recs for t in r.types))
+    hint = next(((r.extra or {}).get("category_hint") for r in recs if (r.extra or {}).get("category_hint")), None)
     probe = Record(source="merge", source_id="", name=primary.name, types=types,
-                   category=next((r.category for r in recs if r.category), None))
+                   category=next((r.category for r in recs if r.category), None),
+                   extra={"category_hint": hint} if hint else {})
     category = classify_record(cfg, probe)
     if not category:
         for r in recs[1:]:
@@ -160,12 +163,14 @@ def build_business(cfg: Config, recs: list[Record]) -> Business | None:
         address=_pick(recs, "address"),
         street=_pick(recs, "street"),
         city=_pick(recs, "city"),
-        province=_pick(recs, "province"),
+        province=normalize_province(_pick(recs, "province")),
         postal_code=normalize_postal(_pick(recs, "postal_code")) or _pick(recs, "postal_code"),
         lat=_pick(recs, "lat"),
         lon=_pick(recs, "lon"),
         phone=format_phone(_pick(recs, "phone")),
-        website=_pick(recs, "website", prefer=["google", "csv", "osm", "vancouver"]),
+        website=next((w for w in (clean_website(r.website) for r in sorted(
+            recs, key=lambda r: ["google", "csv", "osm", "vancouver"].index(r.source.split(":")[0])
+            if r.source.split(":")[0] in ("google", "csv", "osm", "vancouver") else 9)) if w), None),
         emails=emails,
         rating=_pick(recs, "rating"),
         review_count=_pick(recs, "review_count"),
@@ -203,9 +208,13 @@ def _chain_name(name: str, city_words: set[str]) -> str | None:
 
 
 def _own_host(cfg: Config, b: Business) -> str | None:
-    if b.website and not is_platform_url(b.website, cfg.platform_hosts):
-        return host_of(b.website)
-    return None
+    """The business's own website host; None for social and booking-platform pages
+    (every Vagaro shop's page is on vagaro.com, which says nothing about chains)."""
+    if not b.website or is_platform_url(b.website, cfg.platform_hosts):
+        return None
+    if software_for_url(cfg, b.website)[0]:
+        return None
+    return host_of(b.website)
 
 
 def assign_chains(cfg: Config, businesses: list[Business]) -> None:
@@ -227,13 +236,18 @@ def assign_chains(cfg: Config, businesses: list[Business]) -> None:
             uf.union(idxs[0], j)
     # Same name alone is weaker: two unrelated "Luxe Nails" in different
     # cities with different websites are not one account.
+    # Group by category, then: one own website (or none) -> one chain; several
+    # different websites -> only locations sharing a website are joined, and
+    # locations without one stay apart (we can't tell which chain they belong to).
     for idxs in by_name.values():
-        for a_pos, a in enumerate(idxs):
-            for b_idx in idxs[a_pos + 1:]:
-                ba, bb = businesses[a], businesses[b_idx]
-                ha, hb = _own_host(cfg, ba), _own_host(cfg, bb)
-                if ba.category == bb.category and not (ha and hb and ha != hb):
-                    uf.union(a, b_idx)
+        by_cat: dict[str, list[int]] = defaultdict(list)
+        for i in idxs:
+            by_cat[businesses[i].category].append(i)
+        for members in by_cat.values():
+            hosts = {_own_host(cfg, businesses[i]) for i in members} - {None}
+            if len(hosts) <= 1:
+                for j in members[1:]:
+                    uf.union(members[0], j)
     used: set[str] = set()
     for root, idxs in uf.groups().items():
         if len(idxs) < 2:
@@ -256,11 +270,52 @@ def excluded(cfg: Config, rec: Record) -> str | None:
     return None
 
 
+PROVINCE_NAMES = {"bc": "BC", "britishcolumbia": "BC", "colombiebritannique": "BC", "ab": "AB", "alberta": "AB",
+                  "on": "ON", "ontario": "ON", "wa": "WA", "washington": "WA"}
+
+
+def normalize_province(value: str | None) -> str | None:
+    """'British Columbia', 'B.C.', 'bc' -> 'BC'."""
+    if not value:
+        return None
+    key = re.sub(r"[^a-z]", "", value.lower())
+    return PROVINCE_NAMES.get(key, value.strip().upper())
+
+
+def clean_website(url: str | None) -> str | None:
+    """Keep web addresses only (drops javascript:, mailto:, tel: and junk)."""
+    if not url:
+        return None
+    url = url.strip()
+    scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", url)
+    if scheme and scheme.group(1).lower() not in ("http", "https"):
+        return None
+    return url if host_of(url) and "." in (host_of(url) or "") else None
+
+
+def stable_keys(businesses: list[Business], known: set[str]) -> int:
+    """Keep each business's earlier key when a new source changes its primary record
+    (e.g. a Google listing found for an OSM-only shop), so Close links and
+    first-seen dates survive. Returns how many keys were kept."""
+    kept, taken = 0, {b.key for b in businesses}
+    for b in businesses:
+        if b.key in known:
+            continue
+        old = next((sid for sid in b.source_ids if sid in known and sid not in taken), None)
+        if old:
+            taken.discard(b.key)
+            b.key = old
+            taken.add(old)
+            kept += 1
+    return kept
+
+
 def merge_records(cfg: Config, records: Iterable[Record]) -> list[Business]:
-    province = (cfg.get("region.province") or "").upper()
+    province = normalize_province(cfg.get("region.province") or "")
     usable = [
         r for r in records
-        if not r.registry_only and r.name and (not r.province or not province or r.province.upper() == province)
+        if not r.registry_only and r.name
+        and (not r.province or not province or normalize_province(r.province) == province)
         and not excluded(cfg, r)
     ]
     businesses = [b for b in (build_business(cfg, g) for g in dedupe(cfg, usable)) if b]

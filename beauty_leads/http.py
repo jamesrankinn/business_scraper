@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -43,6 +44,27 @@ class HttpResult:
 
 class RobotsDisallowed(Exception):
     pass
+
+
+_META_CHARSET = re.compile(rb"""<meta[^>]+charset=["']?([A-Za-z0-9_-]+)""", re.I)
+
+
+def _decode(raw: bytes, header_encoding: str | None, content_type: str) -> str:
+    """Decode a body. When the server names no charset, requests assumes
+    ISO-8859-1 for text/*; look at the page's own <meta charset> instead, then
+    try UTF-8, then Windows-1252."""
+    if "charset=" in content_type.lower() and header_encoding:
+        return raw.decode(header_encoding, errors="replace")
+    m = _META_CHARSET.search(raw[:4096])
+    if m:
+        try:
+            return raw.decode(m.group(1).decode("ascii"), errors="replace")
+        except LookupError:
+            pass
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
 
 
 class HttpClient:
@@ -145,6 +167,46 @@ class HttpClient:
             return True
         return parser.can_fetch(self.user_agent, url)
 
+    def _once(self, method: str, url: str, headers, body, timeout, limit: int, follow: bool):
+        """One request (one host lock). Returns (HttpResult, redirect location or None)."""
+        host = urlsplit(url).netloc.lower()
+        lock = self._wait_for_host(host)
+        try:
+            resp = self._session().request(
+                method, url, headers=headers, data=body,
+                timeout=timeout or self.timeout, stream=True, allow_redirects=follow,
+            )
+            location = resp.headers.get("location") if (not follow and resp.is_redirect) else None
+            chunks, size = [], 0
+            if not location:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= limit:
+                        break
+            resp.close()
+            text = _decode(b"".join(chunks), resp.encoding, resp.headers.get("content-type") or "")
+            return HttpResult(url=resp.url, status=resp.status_code, text=text,
+                              headers={k.lower(): v for k, v in resp.headers.items()}), location
+        except requests.RequestException as exc:
+            return HttpResult(url=url, status=0, text="", headers={}, error=f"{type(exc).__name__}: {exc}"), None
+        finally:
+            self._release_host(host, lock)
+
+    def _follow(self, method, url, headers, body, timeout, limit, check_robots) -> HttpResult:
+        """Make the request. When crawling, follow redirects ourselves so each hop's
+        robots.txt is respected (a shop domain may forward somewhere else)."""
+        if not check_robots:
+            return self._once(method, url, headers, body, timeout, limit, follow=True)[0]
+        for _hop in range(6):
+            result, location = self._once(method, url, headers, body, timeout, limit, follow=False)
+            if not location:
+                return result
+            url = urljoin(url, location)
+            if not self.allowed_by_robots(url):
+                return HttpResult(url=url, status=0, text="", headers={}, error="blocked by robots.txt")
+        return HttpResult(url=url, status=0, text="", headers={}, error="too many redirects")
+
     def _fetch(
         self,
         method: str,
@@ -156,6 +218,7 @@ class HttpClient:
         use_cache: bool = True,
         check_robots: bool = False,
         retries: int = 2,
+        timeout: float | None = None,
     ) -> HttpResult:
         if params:
             req = requests.Request(method, url, params=params).prepare()
@@ -173,33 +236,9 @@ class HttpClient:
         # Crawled websites get a small cap; API responses (JSON) must not be truncated.
         limit = self.max_bytes if check_robots else self.max_api_bytes
 
-        host = urlsplit(url).netloc.lower()
         attempt = 0
         while True:
-            lock = self._wait_for_host(host)
-            try:
-                resp = self._session().request(
-                    method, url, headers=headers, data=body,
-                    timeout=self.timeout, stream=True, allow_redirects=True,
-                )
-                chunks, size = [], 0
-                for chunk in resp.iter_content(chunk_size=65536):
-                    chunks.append(chunk)
-                    size += len(chunk)
-                    if size >= limit:
-                        break
-                resp.close()
-                encoding = resp.encoding or "utf-8"
-                if (resp.headers.get("content-type") or "").startswith("text/html") and resp.encoding == "ISO-8859-1":
-                    encoding = resp.apparent_encoding or "utf-8"
-                text = b"".join(chunks).decode(encoding, errors="replace")
-                result = HttpResult(url=resp.url, status=resp.status_code, text=text,
-                                    headers={k.lower(): v for k, v in resp.headers.items()})
-            except requests.RequestException as exc:
-                result = HttpResult(url=url, status=0, text="", headers={}, error=f"{type(exc).__name__}: {exc}")
-            finally:
-                self._release_host(host, lock)
-
+            result = self._follow(method, url, headers, body, timeout, limit, check_robots)
             retryable = result.status == 429 or 500 <= result.status < 600
             if retryable and attempt < retries:
                 attempt += 1
@@ -214,9 +253,11 @@ class HttpClient:
 
     # --- public API ----------------------------------------------------------
     def get(self, url: str, *, params: dict | None = None, headers: dict | None = None,
-            crawl: bool = False, use_cache: bool = True) -> HttpResult:
-        """GET a URL. Set crawl=True for third-party websites (enforces robots.txt)."""
-        return self._fetch("GET", url, params=params, headers=headers, use_cache=use_cache, check_robots=crawl)
+            crawl: bool = False, use_cache: bool = True, timeout: float | None = None) -> HttpResult:
+        """GET a URL. Set crawl=True for third-party websites (enforces robots.txt).
+        `timeout` overrides http.timeout_seconds for slow APIs (Overpass, big exports)."""
+        return self._fetch("GET", url, params=params, headers=headers, use_cache=use_cache, check_robots=crawl,
+                           timeout=timeout)
 
     def post_json(self, url: str, body: dict, *, headers: dict | None = None, use_cache: bool = True) -> HttpResult:
         hdrs = {"Content-Type": "application/json", **(headers or {})}

@@ -355,13 +355,22 @@ def push(cfg: Config, db, client: CloseClient, assessments: list[Assessment], ti
         b = a.business
         try:
             data = dict((known.get(b.key) or {}).get("data") or {})
-            lead_id = (known.get(b.key) or {}).get("lead_id")
+            # A lead you deleted in Close is created again, not updated.
+            lead_id = None if data.get("deleted") else (known.get(b.key) or {}).get("lead_id")
+            if data.get("deleted"):
+                data = {}
             how = "mapped" if lead_id else ""
             if not lead_id:
                 lead_id, how = client.find_lead(schema.ids, b.key, lead_name(a))
             if lead_id:
                 # Existing lead: refresh only our score fields; leave everything you typed alone.
-                client.update_lead(lead_id, score_fields(cfg, a, schema.ids))
+                try:
+                    client.update_lead(lead_id, score_fields(cfg, a, schema.ids))
+                except CloseError as exc:
+                    if " 404 " not in str(exc):
+                        raise
+                    lead_id, how, data = None, "", {}  # deleted since the last pull
+            if lead_id:
                 if how == "name":
                     result.linked += 1
                     client.add_note(lead_id, note_text(cfg, a))
@@ -428,8 +437,10 @@ def pull(cfg: Config, db, client: CloseClient) -> dict:
         if "spend" in existing:
             now = lead.get(f"custom.{existing['spend']['id']}")
             if now not in (None, "") and now != pushed.get("spend"):
-                data["reported_spend"] = now
-        if any(data[k] not in (None, "") for k in ("reported_software", "reported_spend", "reported_staff")):
+                # Your corrected figure covers everything they pay for (booking + other tools).
+                data["reported_total_spend"] = now
+        if any(data.get(k) not in (None, "") for k in ("reported_software", "reported_spend", "reported_total_spend",
+                                                         "reported_staff")):
             stats["with_reports"] += 1
         db.save_crm_lead(business_key, "close", row["lead_id"], data)
         stats["pulled"] += 1

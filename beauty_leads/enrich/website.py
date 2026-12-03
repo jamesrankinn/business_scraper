@@ -51,6 +51,10 @@ def check_website(cfg: Config, http: HttpClient, website: str | None) -> dict:
     key, strong = software_for_url(cfg, res.url)
     if key and strong:
         return _result("platform_url", key, confidence="high", evidence=[f"website redirects to: {res.url}"])
+    final_kind = social_kind(res.url)
+    if final_kind in ("instagram", "facebook", "tiktok"):
+        # Their domain just forwards to a social profile: no real website.
+        return _result("social", "social_only", socials={final_kind: res.url})
 
     found = detect(cfg, res.text, res.url)
     pages = [res.url]

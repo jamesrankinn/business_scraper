@@ -22,7 +22,7 @@ LEAD_COLUMNS = [
     "our_price_cad", "savings_cad", "staff_est", "staff_source", "annual_revenue_est_cad",
     "software_budget_cad", "rating", "reviews", "price_level", "years_registered", "entity_type",
     "chain_locations", "franchise", "site_builder", "ltv_cad", "pitch", "why", "software_evidence",
-    "no_solicitation", "close_status", "close_url",
+    "no_solicitation", "close_status", "close_url", "first_seen", "is_new",
     "website_status", "website_score", "website_issues", "opportunities", "project_value_cad",
     "services_monthly_cad", "web_budget_cad", "web_close_probability", "expected_project_value_cad",
     "excluded_reason", "google_maps_url", "sources", "chain_key", "business_key",
@@ -31,7 +31,8 @@ LEAD_COLUMNS = [
 
 def _write_csv(path: Path, rows: list[dict], columns: list[str] | None = None) -> None:
     columns = columns or (list(rows[0].keys()) if rows else [])
-    with open(path, "w", newline="", encoding="utf-8") as fh:
+    # utf-8-sig adds a BOM so Excel on Windows shows accents and symbols correctly.
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
         w.writeheader()
         for r in rows:
@@ -221,7 +222,7 @@ def render_html(cfg: Config, assessments: list[Assessment], summary: dict, demo:
             "staff_source", "rating", "reviews", "years_registered", "chain_locations", "franchise",
             "pitch", "why", "software_evidence", "excluded_reason", "google_maps_url",
             "first_year_value_cad", "website_status", "website_score", "opportunities", "project_value_cad",
-            "services_monthly_cad", "web_close_probability", "expected_project_value_cad")})
+            "services_monthly_cad", "web_close_probability", "expected_project_value_cad", "is_new", "first_seen")})
         rows[-1]["website_issues"] = a.web_issues
         rows[-1]["category_label"] = cfg.categories.get(a.business.category, {}).get("label", a.business.category)
         rows[-1]["factors"] = {k: round(v, 2) for k, v in a.factors.items()}
@@ -365,6 +366,7 @@ tr.detail td {{ background: var(--bg); }}
 .factors .track {{ height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }}
 .factors .fill {{ display: block; height: 100%; background: var(--accent); }}
 .contact {{ font-family: var(--mono); font-size: 13px; user-select: all; }}
+.chip.new {{ color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }}
 .chip.ws-no-website {{ color: var(--tier-x); border-color: var(--tier-x); background: var(--tier-x-bg); }}
 .chip.ws-outdated {{ color: var(--tier-c); border-color: var(--tier-c); background: var(--tier-c-bg); }}
 .chip.ws-decent {{ color: var(--tier-b); border-color: var(--tier-b); }}
@@ -432,6 +434,7 @@ a {{ color: var(--accent); }}
       <label for="f-cat">Category<select id="f-cat"><option value="">All</option></select></label>
       <label for="f-city">City<select id="f-city"><option value="">All</option></select></label>
       <label for="f-sw">Software<select id="f-sw"><option value="">All</option></select></label>
+      <label for="f-new">Show<select id="f-new"><option value="">All leads</option><option value="new">New since last run</option></select></label>
       <label for="f-web">Website<select id="f-web"><option value="">All</option><option>No Website</option><option>Outdated</option><option>Decent</option><option>Good</option></select></label>
       <label for="f-ch">Reach via<select id="f-ch"><option value="">All</option><option value="email">Email</option><option value="instagram">Instagram</option><option value="phone">Phone only</option><option value="none">No contact</option></select></label>
     </div>
@@ -476,6 +479,7 @@ a {{ color: var(--accent); }}
   const open = new Set();
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({{"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}}[c]));
   const money = (x) => x == null ? "—" : "$" + Math.round(x).toLocaleString("en-CA");
+  const safeUrl = (u) => /^https?:\/\//i.test(String(u || "")) ? u : "";
   const fill = (id, values) => {{
     const sel = $(id);
     [...new Set(values.filter(Boolean))].sort().forEach((v) => {{
@@ -492,9 +496,9 @@ a {{ color: var(--accent); }}
       `<span>${{esc(k.replace(/_/g, " "))}}</span><span class="track"><span class="fill" style="width:${{v * 100}}%"></span></span><span class="n">${{v.toFixed(2)}}</span>`).join("");
     const contact = [d.email_ok ? d.email : "", d.instagram, d.phone].filter(Boolean).map((c) => `<span class="contact">${{esc(c)}}</span>`).join(" · ");
     const links = [
-      d.website ? `<a href="${{esc(d.website)}}" target="_blank" rel="noopener">website</a>` : "",
-      d.instagram_url ? `<a href="${{esc(d.instagram_url)}}" target="_blank" rel="noopener">instagram</a>` : "",
-      d.google_maps_url ? `<a href="${{esc(d.google_maps_url)}}" target="_blank" rel="noopener">map</a>` : "",
+      safeUrl(d.website) ? `<a href="${{esc(d.website)}}" target="_blank" rel="noopener">website</a>` : "",
+      safeUrl(d.instagram_url) ? `<a href="${{esc(d.instagram_url)}}" target="_blank" rel="noopener">instagram</a>` : "",
+      safeUrl(d.google_maps_url) ? `<a href="${{esc(d.google_maps_url)}}" target="_blank" rel="noopener">map</a>` : "",
     ].filter(Boolean).join(" · ");
     const web = d.website_status ? `<p><b>Website:</b> ${{esc(d.website_status)}}${{d.website_score != null && d.website_status !== "No Website" ? ` (${{d.website_score}}/100)` : ""}}${{(d.website_issues || []).length ? ": " + esc(d.website_issues.join("; ")) : ""}}</p>` : "";
     const opps = d.opportunities ? `<p><b>Sell them:</b> ${{esc(d.opportunities)}}${{d.project_value_cad ? ` (~${{money(d.project_value_cad)}} one-time` + (d.services_monthly_cad ? ` + ${{money(d.services_monthly_cad)}}/mo` : "") + `, ${{(d.web_close_probability * 100).toFixed(0)}}% likely)` : ""}}</p>` : "";
@@ -521,7 +525,7 @@ a {{ color: var(--accent); }}
     const tier = $("#f-tier").value, cat = $("#f-cat").value, city = $("#f-city").value, sw = $("#f-sw").value, ch = $("#f-ch").value, web = $("#f-web").value;
     const rows = DATA.filter((d) =>
       (!tier || d.tier === tier) && (!cat || d.category === cat) && (!city || d.city === city) && (!sw || d.software === sw) &&
-      (!ch || d.channel === ch) && (!web || d.website_status === web) &&
+      (!ch || d.channel === ch) && (!web || d.website_status === web) && (!$("#f-new").value || d.is_new) &&
       (!q || [d.name, d.city, d.phone, d.email, d.instagram, d.address, d.software].join(" ").toLowerCase().includes(q)));
     rows.sort((a, b) => {{
       const x = a[sortKey], y = b[sortKey];
@@ -531,11 +535,11 @@ a {{ color: var(--accent); }}
     const shown = rows.slice(0, 500);
     tbody.innerHTML = shown.map((d, i) => {{
       const id = d.name + "|" + (d.address || "");
-      const sub = [CATS[d.category] || d.category, d.city, d.chain_locations > 1 ? d.chain_locations + " locations" : "", d.franchise ? "franchise" : ""].filter(Boolean).join(" · ");
+      const sub = [CATS[d.category] || d.category, d.city, d.chain_locations > 1 ? d.chain_locations + " locations" : "", d.franchise ? "franchise" : ""].filter(Boolean).join(" · ") + (d.is_new ? " · " : "");
       const reach = {{email: "email", instagram: "Instagram", phone: "phone only", none: "no contact"}}[d.channel] || "";
       const row = `<tr class="row" data-id="${{esc(id)}}" tabindex="0" aria-expanded="${{open.has(id)}}">
         <td><span class="pill t-${{esc(d.tier)}}">${{esc(d.tier)}}</span></td>
-        <td><div class="biz">${{esc(d.name)}}</div><div class="sub2">${{esc(sub)}} <span class="chip ch-${{esc(d.channel)}}">${{esc(reach)}}</span></div></td>
+        <td><div class="biz">${{esc(d.name)}}${{d.is_new ? ' <span class="chip new">New</span>' : ""}}</div><div class="sub2">${{esc(sub)}} <span class="chip ch-${{esc(d.channel)}}">${{esc(reach)}}</span></div></td>
         <td>${{esc(d.software)}}${{d.software_confidence ? ` <span class="chip">${{esc(d.software_confidence)}}</span>` : ""}}</td>
         <td>${{d.website_status ? `<span class="chip ws-${{esc(d.website_status.replace(" ", "-").toLowerCase())}}">${{esc(d.website_status)}}${{d.website_score != null && d.website_status !== "No Website" ? " " + d.website_score : ""}}</span>` : '<span class="sub2">not checked</span>'}}</td>
         <td class="n">${{money(d.current_spend_cad)}}</td>
@@ -575,7 +579,7 @@ a {{ color: var(--accent); }}
     btn.setAttribute("aria-sort", sortDir === 1 ? "ascending" : "descending");
     render();
   }}));
-  ["#q", "#f-tier", "#f-cat", "#f-city", "#f-sw", "#f-ch", "#f-web"].forEach((s) => $(s).addEventListener("input", render));
+  ["#q", "#f-tier", "#f-cat", "#f-city", "#f-sw", "#f-ch", "#f-web", "#f-new"].forEach((s) => $(s).addEventListener("input", render));
   render();
 }})();
 </script>"""
