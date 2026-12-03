@@ -16,21 +16,31 @@ from ..models import Record
 
 log = logging.getLogger(__name__)
 
-QUERY = """
-[out:json][timeout:300];
-area["ISO3166-2"="{iso}"]->.a;
-(
-  nwr["shop"="hairdresser"](area.a);
-  nwr["shop"="beauty"](area.a);
-  nwr["shop"="tanning"](area.a);
-  nwr["leisure"="tanning_salon"](area.a);
-  nwr["beauty"](area.a);
-  nwr["shop"="massage"](area.a);
-  nwr["shop"="tattoo"](area.a);
-  nwr["healthcare:speciality"~"massage|cosmetic|aesthetic"](area.a);
-);
-out center tags;
-"""
+# Tag filters for beauty businesses.
+FILTERS = [
+    '["shop"="hairdresser"]', '["shop"="beauty"]', '["shop"="tanning"]', '["leisure"="tanning_salon"]',
+    '["beauty"]', '["shop"="massage"]', '["shop"="tattoo"]', '["healthcare:speciality"~"massage|cosmetic|aesthetic"]',
+]
+# Province-shaped area query: exact, but the area lookup makes it slow (minutes).
+AREA_QUERY = '[out:json][timeout:300];area["ISO3166-2"="{iso}"]->.a;(' + "".join(
+    f"nwr{f}(area.a);" for f in FILTERS) + ");out center tags;"
+# Bounding-box query: fast; results outside BC are filtered by in_bc().
+BBOX = (48.25, -139.06, 60.0, -114.03)
+BBOX_QUERY = "[out:json][timeout:180];(" + "".join(
+    f"nwr{f}({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});" for f in FILTERS) + ");out center tags;"
+
+
+def in_bc(lat: float | None, lon: float | None) -> bool:
+    """Rough BC border test for points inside the bounding box: drops Washington
+    (south of 49 on the mainland and the San Juan Islands) and Alberta (east of
+    the Rockies border, approximated as a line from 49N 114.05W to 53.9N 120W,
+    then 120W north)."""
+    if lat is None or lon is None:
+        return True
+    if lat < 49.0 and lon > -123.25:
+        return False
+    border = -114.05 - (lat - 49.0) * (5.95 / 4.9) if lat < 53.9 else -120.0
+    return lon <= border
 
 TYPE_TAGS = ("shop", "beauty", "hairdresser", "leisure", "amenity", "healthcare", "healthcare:speciality")
 
@@ -88,9 +98,11 @@ def collect(cfg: Config, http: HttpClient, **_) -> Iterator[Record]:
                                                             "https://overpass-api.de/api/interpreter")]
     iso = cfg.get("sources.osm.area_iso", "CA-BC")
     province = cfg.get("region.province", "BC")
+    use_bbox = cfg.get("sources.osm.query", "bbox") == "bbox" and iso == "CA-BC"
+    query = BBOX_QUERY if use_bbox else AREA_QUERY.format(iso=iso)
     res = None
     for url in urls:
-        res = http.get(url, params={"data": QUERY.format(iso=iso)},
+        res = http.get(url, params={"data": query},
                        timeout=float(cfg.get("sources.osm.timeout_seconds", 320)))
         if res.ok:
             break
@@ -102,6 +114,8 @@ def collect(cfg: Config, http: HttpClient, **_) -> Iterator[Record]:
     count = 0
     for el in elements:
         rec = parse_element(el, province)
+        if rec and use_bbox and not in_bc(rec.lat, rec.lon):
+            continue
         if rec:
             count += 1
             yield rec

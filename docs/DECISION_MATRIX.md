@@ -65,7 +65,7 @@ close % = min + (max − min) × switchability × decision_maker × fit ^ fit_ex
 | Gate | Meaning | Values |
 |---|---|---|
 | `switchability` | How winnable users of their current software are | per software in the catalog: Vagaro 0.8, Fresha 0.7, Booksy 0.65, Square 0.35, Boulevard 0.25, Mangomint 0.2; no booking found 0.55 |
-| `decision_maker` | Can the person you talk to say yes? | independent 1.0, 2–5 locations 0.85, 6+ 0.5, franchise 0.15 |
+| `decision_maker` | Can the person you talk to say yes? | independent 1.0, 2–5 locations 0.85, 6+ locations or 50+ staff on the licence 0.5, franchise / head-office brand (department stores, hotel spas, cosmetics brands) 0.15 |
 
 **Fit.** A weighted average of seven 0–1 factors:
 

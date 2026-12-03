@@ -26,7 +26,7 @@ from .enrich.software import social_kind, software_for_url
 from .models import Business
 from .normalize import instagram_handle, name_key, normalize_name, url_key
 
-NO_SOFTWARE_STATES = {"unknown", "none_detected", "social_only", "no_website"}
+NO_SOFTWARE_STATES = {"unknown", "not_on_file", "none_detected", "social_only", "no_website", "custom_booking"}
 
 
 @dataclass
@@ -224,6 +224,7 @@ class Scorer:
         self._first_run = min(self.first_seen.values()) if self.first_seen else None
         s = cfg.get("scoring", {})
         self.new_days = int(s.get("new_lead_days", 30))
+        self.enterprise_staff = int(s.get("enterprise_staff", 50))
         self.new_business_boost = float(s.get("new_business_web_boost", 0.15))
         self.weights: dict[str, float] = s.get("weights", {})
         self.fit_exp = float(s.get("fit_exponent", 1.5))
@@ -258,7 +259,7 @@ class Scorer:
             # Licence / OSM / CSV records just don't carry websites.
             if any(s == "google" for s in b.sources):
                 return "no_website", None, [], {}
-            return "unknown", None, [], {}
+            return "not_on_file", None, [], {}
         if not check:
             # Not crawled yet, but the URL alone can be conclusive:
             # vagaro.com/yourshop, or an Instagram page as the "website".
@@ -347,7 +348,8 @@ class Scorer:
         elif known_spend not in (None, ""):
             current, spend_src = float(known_spend), "reported"
         elif sw_spec:
-            current, spend_src = software_monthly_price(sw_spec, staff) * self.fx, f"{sw_spec.get('confidence', 'low')}-confidence estimate"
+            fx = 1.0 if str(sw_spec.get("currency", "")).upper() == "CAD" else self.fx
+            current, spend_src = software_monthly_price(sw_spec, staff) * fx, f"{sw_spec.get('confidence', 'low')}-confidence estimate"
         elif software in ("none_detected", "social_only", "no_website"):
             current, spend_src = 0.0, "no software found"
         else:
@@ -395,6 +397,10 @@ class Scorer:
         elif b.chain_locations >= 6:
             f["decision_maker"] = float(self.dm["large_chain"])
             reasons.append(f"{b.chain_locations}-location chain: longer sales cycle")
+        elif (b.num_employees or 0) >= self.enterprise_staff:
+            # Department-store counters, hotel spas, clinics: a corporate buyer, not an owner.
+            f["decision_maker"] = float(self.dm["large_chain"])
+            reasons.append(f"large organisation ({b.num_employees} staff on licence): corporate buyer, longer sales cycle")
         elif b.chain_locations >= 2:
             f["decision_maker"] = float(self.dm["small_chain"])
             reasons.append(f"{b.chain_locations}-location account: one deal, several locations")

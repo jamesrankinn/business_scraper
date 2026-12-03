@@ -114,3 +114,12 @@ def test_csv_import(cfg, tmp_path):
     assert r.source == "csv:calls" and r.num_employees == 6
     assert r.extra["known_software"] == "Vagaro" and r.extra["known_monthly_spend_cad"] == 200.0
     assert r.extra["Notes"] == "hates add-on fees"
+
+
+def test_osm_bc_border_filter():
+    inside = [(49.28, -123.12), (48.43, -123.37), (49.50, -115.06), (51.30, -116.97), (52.83, -119.26), (55.76, -120.24)]
+    outside = [(48.75, -122.48), (48.98, -123.07), (48.53, -123.01), (51.18, -115.57), (51.05, -114.07),
+               (52.87, -118.08), (55.17, -118.80)]
+    assert all(osm.in_bc(*p) for p in inside)
+    assert not any(osm.in_bc(*p) for p in outside)
+    assert "(48.25,-139.06,60.0,-114.03)" in osm.BBOX_QUERY and "area" not in osm.BBOX_QUERY

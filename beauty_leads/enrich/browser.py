@@ -26,7 +26,7 @@ from ..db import Database
 from ..http import HttpClient
 from ..normalize import ensure_scheme, host_of, url_key
 from .audit import audit_page
-from .software import detect, find_tools, software_for_url
+from .software import detect, find_tools, has_booking_form, software_for_url
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +103,8 @@ def analyse(cfg: Config, rendered: dict) -> dict:
             scores[key] = scores.get(key, 0.0) + score
         evidence.setdefault(dom["software"], []).extend(dom["evidence"])
 
+    if not scores and rendered.get("html") and has_booking_form(rendered["html"]):
+        hit("custom_booking", 2.0, f"own booking form: {(rendered.get('final_url') or rendered['url'])[:120]}")
     best = max(scores, key=scores.get) if scores else None
     best_score = scores.get(best, 0.0) if best else 0.0
     tools = find_tools(cfg, " ".join(u for u, _ in rendered.get("requests", [])) + " " + (rendered.get("html") or ""))

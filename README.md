@@ -308,6 +308,21 @@ leads and outreach files.
   with columns named after your fields.
 * With the Close connector enabled in Claude, ask Claude to push the leads from a run for you.
 
+## How accurate is the software detection?
+
+Checked in December 2026 against 22 real BC salon websites found by web search. Two blocked
+automated visits in robots.txt, and that was respected. Of the 20 that loaded:
+
+* 14 had their booking setup identified: Fresha ×3, Acuity ×2, Zenoti, Square, Phorest, Resurva,
+  Salon Monster, Cojilio, Barber OS, a WordPress booking plugin, and one shop's own booking form.
+* 5 genuinely had no online booking (phone only, or a contact form), confirmed by opening each
+  site in a browser.
+* 1 had a booking button to a platform not in the catalog. It's now reported as "Other booking
+  platform" with its address, so you can add it to `config/software_catalog.yaml`.
+
+Canadian platforms (Resurva, Salon Monster, Cojilio) were missing before this check, so expect to
+find more. When a lead shows "Other booking platform", add that host to the catalog.
+
 ## Run it every week
 
 Each business gets a first-seen date. On later runs, shops that weren't there before (new openings,

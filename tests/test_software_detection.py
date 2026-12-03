@@ -87,3 +87,41 @@ def test_detect_other_tools(cfg):
     assert d["software"] == "vagaro"
     assert d["tools"] == ["wix", "mailchimp", "jotform", "stripe"]
     assert detect(cfg, "<p>Just text</p>", "https://shop.ca/")["tools"] == []
+
+
+def test_canadian_platforms_found_on_real_bc_sites(cfg):
+    # Seen on real Vancouver barbershop sites in the Dec 2026 validation run.
+    assert software_for_url(cfg, "https://konasbarbershop.resurva.com/") == ("resurva", True)
+    assert software_for_url(cfg, "https://jeffersonsbarbershop.salonmonster.com/") == ("salon_monster", True)
+    assert software_for_url(cfg, "https://booking.cojilio.com/acehigh") == ("cojilio", True)
+    assert software_for_url(cfg, "https://booking.barber-os.com/landing?companyId=1") == ("barber_os", True)
+
+
+def test_wordpress_booking_plugin_marker(cfg):
+    html = '<html><body><a href="/cp_app_hour_booking-id10/">Book with Moe</a></body></html>'
+    d = detect(cfg, html, "https://barbers.example/")
+    assert d["software"] == "wp_booking_plugin" and "cp_app_hour_booking" in d["evidence"][0]
+
+
+def test_custom_booking_form(cfg, fake_http):
+    from beauty_leads.enrich.software import has_booking_form
+    form = ('<form><select name="service"></select><p>Select a date</p>'
+            '<input type="date" name="day"><button>Book</button></form>')
+    assert has_booking_form(form)
+    assert not has_booking_form("<form><input type='email'> Subscribe</form>")
+    http = fake_http({
+        "https://sonu.example": '<html><body><a href="/bookAppointment">Book Appointment</a></body></html>',
+        "https://sonu.example/bookAppointment": f"<html><body>{form}</body></html>",
+    })
+    r = check_website(cfg, http, "https://sonu.example")
+    assert r["software"] == "custom_booking" and r["audit"]["issues"] == [i for i in r["audit"]["issues"]
+                                                                          if "No online booking" not in i]
+
+
+def test_unknown_external_booking_platform(cfg, fake_http):
+    http = fake_http({"https://xcc.example": '<html><body><a href="https://c.bookingco.example/start?id=1">Book Now</a>'
+                                             '<a href="https://www.google.com/maps/place/x">Find us</a></body></html>'})
+    r = check_website(cfg, http, "https://xcc.example")
+    assert r["software"] == "other_platform" and "c.bookingco.example" in r["evidence"][0]
+    http = fake_http({"https://maps.example": '<html><body><a href="https://www.google.com/maps/reserve/x">Book</a></body></html>'})
+    assert check_website(cfg, http, "https://maps.example")["software"] == "none_detected"

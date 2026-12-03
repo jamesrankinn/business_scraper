@@ -74,6 +74,8 @@ def site_line(cfg: Config, a: Assessment, nouns: str) -> str:
 def message_group(cfg: Config, a: Assessment) -> str:
     if a.software in ("none_detected", "social_only", "no_website"):
         return "no_booking"
+    if a.software == "custom_booking":
+        return "features"
     if a.software in NO_SOFTWARE_STATES or not a.current_spend:
         return "unknown"
     switch = float((cfg.software.get(a.software) or {}).get("switchability", 0.5))
@@ -105,7 +107,8 @@ def draft(cfg: Config, a: Assessment) -> dict:
     tpl = (cfg.outreach.get("templates") or {}).get(group, {})
     values = _Blank(
         business=b.name, city=b.city or "BC", noun=noun, nouns=noun + "s", staff=a.staff_est,
-        software=a.software_label, spend=_money(a.current_spend), price=_money(a.suggested_price),
+        software=(cfg.no_software.get(a.software) or {}).get("phrase") or a.software_label,
+        spend=_money(a.current_spend), price=_money(a.suggested_price),
         savings=_money(a.savings) if a.savings and a.savings > 0 else "$0", **_sender(cfg),
     )
     line = site_line(cfg, a, noun + "s")

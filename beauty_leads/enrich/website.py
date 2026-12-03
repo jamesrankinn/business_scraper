@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..config import Config
@@ -10,11 +11,14 @@ from ..db import Database
 from ..http import HttpClient
 from ..normalize import ensure_scheme, host_of, url_key
 from .audit import audit_page
-from .software import detect, social_kind, software_for_url
+from .software import detect, has_booking_form, social_kind, software_for_url
 
 log = logging.getLogger(__name__)
 
 MAX_EXTRA_PAGES = 2
+# Hosts a "Book" button can point to that aren't booking platforms.
+NOT_BOOKING_HOSTS = re.compile(r"(^|\.)(google\.[a-z.]+|goo\.gl|g\.page|apple\.com|wa\.me|whatsapp\.com|m\.me"
+                               r"|youtube\.com|yelp\.[a-z.]+|tripadvisor\.[a-z.]+|giftup\.app)$", re.I)
 
 
 def _result(status: str, software: str, **kw) -> dict:
@@ -93,6 +97,12 @@ def check_website(cfg: Config, http: HttpClient, website: str | None) -> dict:
                 found.update(software=inner["software"], confidence=inner["confidence"],
                              evidence=inner["evidence"], all_software=inner["all_software"])
                 break
+            if host_of(sub.url) == host_of(res.url) and has_booking_form(sub.text):
+                found.update(software="custom_booking", confidence="medium",
+                             evidence=[f"own booking form: {sub.url[:120]}"])
+                break
+    if not found["software"] and has_booking_form(res.text):
+        found.update(software="custom_booking", confidence="medium", evidence=[f"own booking form: {res.url[:120]}"])
 
     # 4. No email yet: emails usually live on the contact / about page.
     if not found["emails"]:
@@ -108,6 +118,16 @@ def check_website(cfg: Config, http: HttpClient, website: str | None) -> dict:
                     found.update(software=inner["software"], confidence=inner["confidence"],
                                  evidence=inner["evidence"], all_software=inner["all_software"])
             break
+
+    if not found["software"]:
+        # A "Book" button to some other company's site = a booking platform we don't know yet.
+        site = host_of(res.url)
+        for link in found.get("booking_links", []):
+            h = host_of(link)
+            if h and h != site and not social_kind(link) and not NOT_BOOKING_HOSTS.search(h):
+                found.update(software="other_platform", confidence="low",
+                             evidence=[f"booking button links to {h}: {link[:100]}"])
+                break
 
     software = found["software"]
     if not software:

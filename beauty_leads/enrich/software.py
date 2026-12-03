@@ -49,6 +49,19 @@ def _fp_match(url: str, fingerprint: str) -> bool:
     return path.lstrip("/").startswith(fp_path)
 
 
+_DATE_INPUT = re.compile(r"""<input[^>]+type=["']?(date|time|datetime-local)""", re.I)
+_BOOKING_FORM_WORDS = re.compile(
+    r"select (?:a )?(?:date|time|service|barber|stylist|technician)|choose (?:a )?(?:date|time|service|barber|stylist)"
+    r"|available (?:times|time slots|slots)|pick a (?:date|time)", re.I)
+
+
+def has_booking_form(html: str) -> bool:
+    """A booking form the business runs itself (date/time picker, 'select a service')."""
+    if "<form" not in (html or "").lower():
+        return False
+    return bool(_DATE_INPUT.search(html) or len(set(m.lower() for m in _BOOKING_FORM_WORDS.findall(html))) >= 2)
+
+
 def find_tools(cfg: Config, text: str) -> list[str]:
     """Other paid tools (website builder, email marketing, forms...) mentioned in page source or URLs."""
     text = text.lower()
@@ -132,6 +145,12 @@ def detect(cfg: Config, html: str, page_url: str) -> dict:
             ev.append(item)
 
     lower = (html or "").lower()
+    # Software recognised by markers in the page source (e.g. WordPress booking plugins).
+    for key, spec in cfg.software.items():
+        hits = [m for m in spec.get("markers", []) or [] if m.lower() in lower]
+        if hits:
+            scores[key] = scores.get(key, 0.0) + 2.0
+            evidence.setdefault(key, []).append(f"page source mentions {hits[0]}")
     builder = None
     for name, needles in (cfg.catalog.get("site_builders") or {}).items():
         if any(n.lower() in lower for n in needles):

@@ -124,7 +124,10 @@ sources:
       - https://overpass.private.coffee/api/interpreter
       - https://overpass.kumi.systems/api/interpreter
     area_iso: CA-BC
-    timeout_seconds: 320          # a province-wide query takes minutes
+    # bbox: fast bounding-box query + BC border filter (default for CA-BC)
+    # area: exact province area, but slow (minutes) and often cut off by proxies
+    query: bbox
+    timeout_seconds: 320
 
   vancouver_licences:
     base_url: https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets
@@ -304,6 +307,19 @@ franchise_brands:
   - ulta
   - sephora
   - walmart
+  # Department stores, hotel spas and cosmetics brands: corporate buyers.
+  - holt renfrew
+  - hudson's bay
+  - nordstrom
+  - chanel
+  - fairmont
+  - four seasons
+  - shangri-la
+  - shoppers drug mart
+  - london drugs
+  - mac cosmetics
+  - the body shop
+  - saje
 
 # -----------------------------------------------------------------------------
 # Browser recheck (`beauty-leads enrich render`): sites where the plain fetch
@@ -444,6 +460,9 @@ scoring:
   #   switchability   how unhappy / locked-in users of their current software are
   #   decision_maker  independent 1.0, 2-5 locations 0.85, 6+ 0.5, franchise 0.15
   decision_maker: {independent: 1.0, small_chain: 0.85, large_chain: 0.5, franchise: 0.15}
+  # Businesses with at least this many staff on their licence are scored as
+  # large organisations (department-store counters, hotel spas, big clinics).
+  enterprise_staff: 50
   weights:                 # fit factors (0-1 each), weighted average
     savings: 2.0           # how much cheaper we are than what they pay now
     affordability: 2.0     # their est. software budget vs our price
